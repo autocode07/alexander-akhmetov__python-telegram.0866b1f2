@@ -1,0 +1,6 @@
+pytest
+flake8
+pylint
+ipdb
+pytest-mock
+mypy
