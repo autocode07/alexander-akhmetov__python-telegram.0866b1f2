@@ -166,30 +166,6 @@ class Telegram:
 
         return self.call_method('getMe')
 
-    def get_chats(
-        self, offset_order: int = 0, offset_chat_id: int = 0, limit: int = 100
-    ) -> AsyncResult:
-        """
-        Returns a list of chats:
-
-        Returns:
-            {
-                '@type': 'chats',
-                'chat_ids': [...],
-                '@extra': {
-                    'request_id': '...'
-                }
-            }
-        """
-        data = {
-            '@type': 'getChats',
-            'offset_order': offset_order,
-            'offset_chat_id': offset_chat_id,
-            'limit': limit,
-        }
-
-        return self._send_data(data)
-
     def get_chat_history(
         self,
         chat_id: int,
@@ -301,10 +277,6 @@ class Telegram:
     def add_message_handler(self, func: Callable) -> None:
         self.add_update_handler(MESSAGE_HANDLER_TYPE, func)
 
-    def add_update_handler(self, handler_type: str, func: Callable) -> None:
-        if func not in self._update_handlers[handler_type]:
-            self._update_handlers[handler_type].append(func)
-
     def _send_data(self, data: dict, result_id: str = None) -> AsyncResult:
         if '@extra' not in data:
             data['@extra'] = {}
@@ -396,15 +368,6 @@ class Telegram:
                 'use_message_database': self.use_message_database,
                 'files_directory': os.path.join(self.files_directory, 'files'),
             },
-        }
-
-        return self._send_data(data, result_id='updateAuthorizationState')
-
-    def _send_encryption_key(self) -> AsyncResult:
-        logger.info('Sending encryption key')
-        data = {
-            '@type': 'checkDatabaseEncryptionKey',
-            'encryption_key': self._database_encryption_key,
         }
 
         return self._send_data(data, result_id='updateAuthorizationState')
