@@ -302,8 +302,8 @@ class Telegram:
         self.add_update_handler(MESSAGE_HANDLER_TYPE, func)
 
     def add_update_handler(self, handler_type: str, func: Callable) -> None:
-        if func not in self._update_handlers[handler_type]:
-            self._update_handlers[handler_type].append(func)
+        """TODO: Implement this function"""
+        pass
 
     def _send_data(self, data: dict, result_id: str = None) -> AsyncResult:
         if '@extra' not in data:
