@@ -27,10 +27,8 @@ class TDJson:
         self._build_client(library_path, verbosity)
 
     def __del__(self):
-        if hasattr(self, '_tdjson') and hasattr(
-            self._tdjson, '_td_json_client_destroy'
-        ):
-            self.stop()
+        """TODO: Implement this function"""
+        pass
 
     def _build_client(self, library_path: str, verbosity: int) -> None:
         self._tdjson = CDLL(library_path)

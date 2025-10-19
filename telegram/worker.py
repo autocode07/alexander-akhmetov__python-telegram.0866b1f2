@@ -12,12 +12,13 @@ class BaseWorker:
     and calling handler functions
     """
 
-    def __init__(self, queue: Queue) -> None:
-        self._is_enabled = True
-        self._queue = queue
+    def __init__(self, queue: Queue) ->None:
+        """TODO: Implement this function"""
+        pass
 
-    def run(self) -> None:
-        raise NotImplementedError()
+    def run(self) ->None:
+        """TODO: Implement this function"""
+        pass
 
 
 class SimpleWorker(BaseWorker):
