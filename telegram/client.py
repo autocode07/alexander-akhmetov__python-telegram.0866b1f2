@@ -294,9 +294,13 @@ class Telegram:
         return async_result
 
     def _run_handlers(self, update: Dict[Any, Any]) -> None:
-        update_type: str = update.get('@type', 'unknown')
-        for handler in self._update_handlers[update_type]:
-            self._workers_queue.put((handler, update), timeout=self._queue_put_timeout)
+        update_type = update.get('@type')
+        if update_type and update_type in self._update_handlers:
+            for handler in self._update_handlers[update_type]:
+                try:
+                    self._workers_queue.put((handler, update), timeout=self._queue_put_timeout)
+                except queue.Full:
+                    logger.warning('Workers queue is full, dropping handler for update type: %s', update_type)
 
     def add_message_handler(self, func: Callable) -> None:
         self.add_update_handler(MESSAGE_HANDLER_TYPE, func)
