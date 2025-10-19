@@ -22,6 +22,219 @@ MESSAGE_HANDLER_TYPE: str = 'updateNewMessage'
 
 
 class Telegram:
+
+    def _send_bot_token(self) -> AsyncResult:
+        logger.info('Sending bot token')
+        data = {'@type': 'checkAuthenticationBotToken', 'token': self.bot_token}
+
+        return self._send_data(data, result_id='updateAuthorizationState')
+
+    def idle(self, stop_signals=(signal.SIGINT, signal.SIGTERM, signal.SIGABRT)):
+        """Blocks until one of the signals are received and stops"""
+
+        for sig in stop_signals:
+            signal.signal(sig, self._signal_handler)
+
+        self._is_enabled = True
+
+        while self._is_enabled:
+            time.sleep(0.1)
+
+    def _send_password(self) -> AsyncResult:
+        logger.info('Sending password')
+        password = getpass.getpass('Password:')
+        data = {'@type': 'checkAuthenticationPassword', 'password': password}
+
+        return self._send_data(data, result_id='updateAuthorizationState')
+
+    def add_update_handler(self, handler_type: str, func: Callable) -> None:
+        if func not in self._update_handlers[handler_type]:
+            self._update_handlers[handler_type].append(func)
+
+    def _set_initial_params(self) -> AsyncResult:
+        logger.info(
+            'Setting tdlib initial params: files_dir=%s, test_dc=%s',
+            self.files_directory,
+            self.use_test_dc,
+        )
+        data = {
+            # todo: params
+            '@type': 'setTdlibParameters',
+            'parameters': {
+                'use_test_dc': self.use_test_dc,
+                'api_id': self.api_id,
+                'api_hash': self.api_hash,
+                'device_model': self.device_model,
+                'system_version': self.system_version,
+                'application_version': self.application_version,
+                'system_language_code': self.system_language_code,
+                'database_directory': os.path.join(self.files_directory, 'database'),
+                'use_message_database': self.use_message_database,
+                'files_directory': os.path.join(self.files_directory, 'files'),
+            },
+        }
+
+        return self._send_data(data, result_id='updateAuthorizationState')
+
+    def login(self):
+        """
+        Login process (blocking)
+
+        Must be called before any other call.
+        It sends initial params to the tdlib, sets database encryption key, etc.
+        """
+        authorization_state = None
+        actions = {
+            None: self.get_authorization_state,
+            'authorizationStateWaitTdlibParameters': self._set_initial_params,
+            'authorizationStateWaitEncryptionKey': self._send_encryption_key,
+            'authorizationStateWaitPhoneNumber': self._send_phone_number_or_bot_token,
+            'authorizationStateWaitCode': self._send_telegram_code,
+            'authorizationStateWaitPassword': self._send_password,
+            'authorizationStateReady': self._complete_authorization,
+        }
+        if self.phone:
+            logger.info('[login] Login process has been started with phone')
+        else:
+            logger.info('[login] Login process has been started with bot token')
+
+        while not self._authorized:
+            logger.info('[login] current authorization state: %s', authorization_state)
+            result = actions[authorization_state]()
+
+            if result:
+                result.wait(raise_exc=True)
+
+                if result.id == 'getAuthorizationState':
+                    authorization_state = result.update['@type']
+                else:
+                    authorization_state = result.update['authorization_state']['@type']
+
+    def send_message(self, chat_id: int, text: str) -> AsyncResult:
+        """
+        Sends a message to a chat. The chat must be in the tdlib's database.
+        If there is no chat in the DB, tdlib returns an error.
+        Chat is being saved to the database when the client receives a message or when you call the `get_chats` method.
+
+        Args:
+            chat_id
+            text
+
+        Returns:
+            AsyncResult
+            The update will be:
+                {
+                    '@type': 'message',
+                    'id': 1,
+                    'sender_user_id': 2,
+                    'chat_id': 3,
+                    ...
+                }
+        """
+        data = {
+            '@type': 'sendMessage',
+            'chat_id': chat_id,
+            'input_message_content': {
+                '@type': 'inputMessageText',
+                'text': {'@type': 'formattedText', 'text': text},
+            },
+        }
+
+        return self._send_data(data)
+
+    def get_authorization_state(self):
+        logger.debug('Getting authorization state')
+        data = {'@type': 'getAuthorizationState'}
+
+        return self._send_data(data, result_id='getAuthorizationState')
+
+    def get_web_page_instant_view(self, url: str, force_full: bool = False):
+        """
+        Use this method to request instant preview of a webpage.
+        Returns error with 404 if there is no preview for this webpage.
+
+        Args:
+            url: URL of a webpage
+            force_full: If true, the full instant view for the web page will be returned
+        """
+        data = {'@type': 'getWebPageInstantView', 'url': url, 'force_full': force_full}
+
+        return self._send_data(data)
+
+    def _send_data(self, data: dict, result_id: str = None) -> AsyncResult:
+        if '@extra' not in data:
+            data['@extra'] = {}
+
+        if not result_id and 'request_id' in data['@extra']:
+            result_id = data['@extra']['request_id']
+
+        async_result = AsyncResult(client=self, result_id=result_id)
+        data['@extra']['request_id'] = async_result.id
+
+        self._tdjson.send(data)
+        self._results[async_result.id] = async_result
+        async_result.request = data
+
+        return async_result
+
+    def __del__(self):
+        self.stop()
+
+    def _run(self):
+        self._is_enabled = True
+
+        self._td_listener = threading.Thread(target=self._listen_to_td)
+        self._td_listener.daemon = True
+        self._td_listener.start()
+
+        self.worker.run()
+
+    def _listen_to_td(self):
+        logger.info('[Telegram.td_listener] started')
+
+        while self._is_enabled:
+            update = self._tdjson.receive()
+
+            if update:
+                self._update_async_result(update)
+                self._run_handlers(update)
+
+    def _run_handlers(self, update: Dict[Any, Any]) -> None:
+        update_type: str = update.get('@type', 'unknown')
+        for handler in self._update_handlers[update_type]:
+            self._workers_queue.put((handler, update), timeout=self._queue_put_timeout)
+
+    def get_chat_history(
+        self,
+        chat_id: int,
+        limit: int = 1000,
+        from_message_id: int = 0,
+        offset: int = 0,
+        only_local: bool = False,
+    ):
+        """
+        Returns history of a chat
+
+        Args:
+            chat_id
+            limit
+            from_message_id
+            offset
+            only_local
+        """
+        data = {
+            '@type': 'getChatHistory',
+            'chat_id': chat_id,
+            'limit': limit,
+            'from_message_id': from_message_id,
+            'offset': offset,
+            'only_local': only_local,
+        }
+
+        return self._send_data(data)
+
+    def add_message_handler(self, func: Callable) -> None:
+        self.add_update_handler(MESSAGE_HANDLER_TYPE, func)
     def __init__(
         self,
         api_id: int,
@@ -106,45 +319,18 @@ class Telegram:
         if login:
             self.login()
 
-    def __del__(self):
-        self.stop()
-
-    def stop(self) -> None:
-        """Stops the client"""
-        self._is_enabled = False
-
-        if hasattr(self, '_tdjson'):
-            self._tdjson.stop()
-
-    def send_message(self, chat_id: int, text: str) -> AsyncResult:
+    def call_method(self, method_name: str, params: Optional[Dict[str, Any]] = None):
         """
-        Sends a message to a chat. The chat must be in the tdlib's database.
-        If there is no chat in the DB, tdlib returns an error.
-        Chat is being saved to the database when the client receives a message or when you call the `get_chats` method.
+        Use this method to call any other method of the tdlib
 
         Args:
-            chat_id
-            text
-
-        Returns:
-            AsyncResult
-            The update will be:
-                {
-                    '@type': 'message',
-                    'id': 1,
-                    'sender_user_id': 2,
-                    'chat_id': 3,
-                    ...
-                }
+            method_name: Name of the method
+            params: parameters
         """
-        data = {
-            '@type': 'sendMessage',
-            'chat_id': chat_id,
-            'input_message_content': {
-                '@type': 'inputMessageText',
-                'text': {'@type': 'formattedText', 'text': text},
-            },
-        }
+        data = {'@type': method_name}
+
+        if params:
+            data.update(params)
 
         return self._send_data(data)
 
@@ -157,14 +343,36 @@ class Telegram:
 
         return self._send_data(data)
 
-    def get_me(self) -> AsyncResult:
-        """
-        Requests information of the current user (getMe method)
+    def stop(self) -> None:
+        """Stops the client"""
+        self._is_enabled = False
 
-        https://core.telegram.org/tdlib/docs/classtd_1_1td__api_1_1get_me.html
-        """
+        if hasattr(self, '_tdjson'):
+            self._tdjson.stop()
 
-        return self.call_method('getMe')
+    def _complete_authorization(self) -> None:
+        logger.info('Completing auth process')
+        self._authorized = True
+
+    def _send_phone_number_or_bot_token(self) -> AsyncResult:
+        """Sends phone number or a bot_token"""
+        if self.phone:
+            return self._send_phone_number()
+        elif self.bot_token:
+            return self._send_bot_token()
+        else:
+            raise RuntimeError('Unknown mode: both bot_token and phone are None')
+
+    def _send_phone_number(self) -> AsyncResult:
+        logger.info('Sending phone number')
+        data = {
+            '@type': 'setAuthenticationPhoneNumber',
+            'phone_number': self.phone,
+            'allow_flash_call': False,
+            'is_current_phone_number': True,
+        }
+
+        return self._send_data(data, result_id='updateAuthorizationState')
 
     def get_chats(
         self, offset_order: int = 0, offset_chat_id: int = 0, limit: int = 100
@@ -190,81 +398,24 @@ class Telegram:
 
         return self._send_data(data)
 
-    def get_chat_history(
-        self,
-        chat_id: int,
-        limit: int = 1000,
-        from_message_id: int = 0,
-        offset: int = 0,
-        only_local: bool = False,
-    ):
+    def get_me(self) -> AsyncResult:
         """
-        Returns history of a chat
+        Requests information of the current user (getMe method)
 
-        Args:
-            chat_id
-            limit
-            from_message_id
-            offset
-            only_local
+        https://core.telegram.org/tdlib/docs/classtd_1_1td__api_1_1get_me.html
         """
-        data = {
-            '@type': 'getChatHistory',
-            'chat_id': chat_id,
-            'limit': limit,
-            'from_message_id': from_message_id,
-            'offset': offset,
-            'only_local': only_local,
-        }
 
-        return self._send_data(data)
+        return self.call_method('getMe')
 
-    def get_web_page_instant_view(self, url: str, force_full: bool = False):
-        """
-        Use this method to request instant preview of a webpage.
-        Returns error with 404 if there is no preview for this webpage.
+    def _signal_handler(self, signum, frame):
+        self._is_enabled = False
 
-        Args:
-            url: URL of a webpage
-            force_full: If true, the full instant view for the web page will be returned
-        """
-        data = {'@type': 'getWebPageInstantView', 'url': url, 'force_full': force_full}
+    def _send_telegram_code(self) -> AsyncResult:
+        logger.info('Sending code')
+        code = input('Enter code:')
+        data = {'@type': 'checkAuthenticationCode', 'code': str(code)}
 
-        return self._send_data(data)
-
-    def call_method(self, method_name: str, params: Optional[Dict[str, Any]] = None):
-        """
-        Use this method to call any other method of the tdlib
-
-        Args:
-            method_name: Name of the method
-            params: parameters
-        """
-        data = {'@type': method_name}
-
-        if params:
-            data.update(params)
-
-        return self._send_data(data)
-
-    def _run(self):
-        self._is_enabled = True
-
-        self._td_listener = threading.Thread(target=self._listen_to_td)
-        self._td_listener.daemon = True
-        self._td_listener.start()
-
-        self.worker.run()
-
-    def _listen_to_td(self):
-        logger.info('[Telegram.td_listener] started')
-
-        while self._is_enabled:
-            update = self._tdjson.receive()
-
-            if update:
-                self._update_async_result(update)
-                self._run_handlers(update)
+        return self._send_data(data, result_id='updateAuthorizationState')
 
     def _update_async_result(self, update: dict) -> typing.Optional[AsyncResult]:
         async_result = None
@@ -293,113 +444,6 @@ class Telegram:
 
         return async_result
 
-    def _run_handlers(self, update: Dict[Any, Any]) -> None:
-        update_type: str = update.get('@type', 'unknown')
-        for handler in self._update_handlers[update_type]:
-            self._workers_queue.put((handler, update), timeout=self._queue_put_timeout)
-
-    def add_message_handler(self, func: Callable) -> None:
-        self.add_update_handler(MESSAGE_HANDLER_TYPE, func)
-
-    def add_update_handler(self, handler_type: str, func: Callable) -> None:
-        if func not in self._update_handlers[handler_type]:
-            self._update_handlers[handler_type].append(func)
-
-    def _send_data(self, data: dict, result_id: str = None) -> AsyncResult:
-        if '@extra' not in data:
-            data['@extra'] = {}
-
-        if not result_id and 'request_id' in data['@extra']:
-            result_id = data['@extra']['request_id']
-
-        async_result = AsyncResult(client=self, result_id=result_id)
-        data['@extra']['request_id'] = async_result.id
-
-        self._tdjson.send(data)
-        self._results[async_result.id] = async_result
-        async_result.request = data
-
-        return async_result
-
-    def idle(self, stop_signals=(signal.SIGINT, signal.SIGTERM, signal.SIGABRT)):
-        """Blocks until one of the signals are received and stops"""
-
-        for sig in stop_signals:
-            signal.signal(sig, self._signal_handler)
-
-        self._is_enabled = True
-
-        while self._is_enabled:
-            time.sleep(0.1)
-
-    def _signal_handler(self, signum, frame):
-        self._is_enabled = False
-
-    def get_authorization_state(self):
-        logger.debug('Getting authorization state')
-        data = {'@type': 'getAuthorizationState'}
-
-        return self._send_data(data, result_id='getAuthorizationState')
-
-    def login(self):
-        """
-        Login process (blocking)
-
-        Must be called before any other call.
-        It sends initial params to the tdlib, sets database encryption key, etc.
-        """
-        authorization_state = None
-        actions = {
-            None: self.get_authorization_state,
-            'authorizationStateWaitTdlibParameters': self._set_initial_params,
-            'authorizationStateWaitEncryptionKey': self._send_encryption_key,
-            'authorizationStateWaitPhoneNumber': self._send_phone_number_or_bot_token,
-            'authorizationStateWaitCode': self._send_telegram_code,
-            'authorizationStateWaitPassword': self._send_password,
-            'authorizationStateReady': self._complete_authorization,
-        }
-        if self.phone:
-            logger.info('[login] Login process has been started with phone')
-        else:
-            logger.info('[login] Login process has been started with bot token')
-
-        while not self._authorized:
-            logger.info('[login] current authorization state: %s', authorization_state)
-            result = actions[authorization_state]()
-
-            if result:
-                result.wait(raise_exc=True)
-
-                if result.id == 'getAuthorizationState':
-                    authorization_state = result.update['@type']
-                else:
-                    authorization_state = result.update['authorization_state']['@type']
-
-    def _set_initial_params(self) -> AsyncResult:
-        logger.info(
-            'Setting tdlib initial params: files_dir=%s, test_dc=%s',
-            self.files_directory,
-            self.use_test_dc,
-        )
-        data = {
-            # todo: params
-            '@type': 'setTdlibParameters',
-            'parameters': {
-                'use_test_dc': self.use_test_dc,
-                'api_id': self.api_id,
-                'api_hash': self.api_hash,
-                'device_model': self.device_model,
-                'system_version': self.system_version,
-                'application_version': self.application_version,
-                'system_language_code': self.system_language_code,
-                'database_directory': os.path.join(self.files_directory, 'database'),
-                'use_message_database': self.use_message_database,
-                'files_directory': os.path.join(self.files_directory, 'files'),
-            },
-        }
-
-        return self._send_data(data, result_id='updateAuthorizationState')
-
     def _send_encryption_key(self) -> AsyncResult:
         logger.info('Sending encryption key')
         data = {
@@ -408,47 +452,3 @@ class Telegram:
         }
 
         return self._send_data(data, result_id='updateAuthorizationState')
-
-    def _send_phone_number_or_bot_token(self) -> AsyncResult:
-        """Sends phone number or a bot_token"""
-        if self.phone:
-            return self._send_phone_number()
-        elif self.bot_token:
-            return self._send_bot_token()
-        else:
-            raise RuntimeError('Unknown mode: both bot_token and phone are None')
-
-    def _send_phone_number(self) -> AsyncResult:
-        logger.info('Sending phone number')
-        data = {
-            '@type': 'setAuthenticationPhoneNumber',
-            'phone_number': self.phone,
-            'allow_flash_call': False,
-            'is_current_phone_number': True,
-        }
-
-        return self._send_data(data, result_id='updateAuthorizationState')
-
-    def _send_bot_token(self) -> AsyncResult:
-        logger.info('Sending bot token')
-        data = {'@type': 'checkAuthenticationBotToken', 'token': self.bot_token}
-
-        return self._send_data(data, result_id='updateAuthorizationState')
-
-    def _send_telegram_code(self) -> AsyncResult:
-        logger.info('Sending code')
-        code = input('Enter code:')
-        data = {'@type': 'checkAuthenticationCode', 'code': str(code)}
-
-        return self._send_data(data, result_id='updateAuthorizationState')
-
-    def _send_password(self) -> AsyncResult:
-        logger.info('Sending password')
-        password = getpass.getpass('Password:')
-        data = {'@type': 'checkAuthenticationPassword', 'password': password}
-
-        return self._send_data(data, result_id='updateAuthorizationState')
-
-    def _complete_authorization(self) -> None:
-        logger.info('Completing auth process')
-        self._authorized = True
