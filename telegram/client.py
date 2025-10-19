@@ -333,7 +333,9 @@ class Telegram:
             time.sleep(0.1)
 
     def _signal_handler(self, signum, frame):
-        self._is_enabled = False
+        """Signal handler for graceful shutdown"""
+        logger.info(f'Received signal {signum}, shutting down gracefully...')
+        self.stop()
 
     def get_authorization_state(self):
         logger.debug('Getting authorization state')
