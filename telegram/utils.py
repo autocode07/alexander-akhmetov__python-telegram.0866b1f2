@@ -47,7 +47,7 @@ class AsyncResult:
         if update.get('@type') == 'ok':
             self.ok_received = True
         elif update.get('@type') == 'error':
+            self.update = update
+        else:
             self.error = True
             self.error_info = update
-        else:
-            self.update = update
