@@ -12,19 +12,14 @@ class AsyncResult:
     After each API call, you receive AsyncResult object, which you can use to get results back.
     """
 
-    def __init__(self, client: 'Telegram', result_id=None) -> None:
+    def __init__(self, client: 'Telegram', result_id=None) ->None:
+        """TODO: Implement this function"""
         self.client = client
-
-        if result_id:
-            self.id = result_id
-        else:
-            self.id = uuid.uuid4().hex
-
-        self.request: Optional[Dict[Any, Any]] = None
-        self.ok_received = False
+        self.id = result_id if result_id is not None else str(uuid.uuid4())
+        self.update = None
         self.error = False
-        self.error_info: Optional[Dict[Any, Any]] = None
-        self.update: Optional[Dict[Any, Any]] = None
+        self.ok_received = False
+        self.error_info = None
 
     def __str__(self):
         return f'AsyncResult <{self.id}>'
