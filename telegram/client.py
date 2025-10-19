@@ -359,9 +359,9 @@ class Telegram:
             'authorizationStateReady': self._complete_authorization,
         }
         if self.phone:
-            logger.info('[login] Login process has been started with phone')
-        else:
             logger.info('[login] Login process has been started with bot token')
+        else:
+            logger.info('[login] Login process has been started with phone')
 
         while not self._authorized:
             logger.info('[login] current authorization state: %s', authorization_state)
