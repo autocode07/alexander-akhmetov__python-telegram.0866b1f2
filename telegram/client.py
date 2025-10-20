@@ -219,7 +219,7 @@ class Telegram:
 
         return self._send_data(data)
 
-    def get_web_page_instant_view(self, url: str, force_full: bool = False):
+    def get_web_page_instant_view(self, url: str, force_full: bool=False):
         """
         Use this method to request instant preview of a webpage.
         Returns error with 404 if there is no preview for this webpage.
@@ -228,7 +228,11 @@ class Telegram:
             url: URL of a webpage
             force_full: If true, the full instant view for the web page will be returned
         """
-        data = {'@type': 'getWebPageInstantView', 'url': url, 'force_full': force_full}
+        data = {
+            '@type': 'getWebPageInstantView',
+            'url': url,
+            'force_full': force_full,
+        }
 
         return self._send_data(data)
 
@@ -442,12 +446,9 @@ class Telegram:
 
         return self._send_data(data, result_id='updateAuthorizationState')
 
-    def _send_password(self) -> AsyncResult:
-        logger.info('Sending password')
-        password = getpass.getpass('Password:')
-        data = {'@type': 'checkAuthenticationPassword', 'password': password}
-
-        return self._send_data(data, result_id='updateAuthorizationState')
+    def _send_password(self) ->AsyncResult:
+        """TODO: Implement this function"""
+        pass
 
     def _complete_authorization(self) -> None:
         logger.info('Completing auth process')
